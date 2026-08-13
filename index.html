@@ -296,6 +296,7 @@
     gap:14px;
   }
   .form-grid .full{grid-column:1 / -1;}
+  .duration-badge{font-weight:700;}
   label{
     display:block;
     font-size:12.5px;
@@ -551,9 +552,18 @@
                 <button type="button" class="btn btn-secondary btn-sm" id="entryTodayBtn">Aujourd'hui</button>
               </div>
             </div>
-            <div>
-              <label for="entryHours">Heures travaillées (ex: 1.5 = 1h30)</label>
-              <input type="number" id="entryHours" min="0" step="0.05" required placeholder="1.5">
+            <div class="date-range">
+              <div>
+                <label for="entryStart">Heure de début</label>
+                <input type="time" id="entryStart" required>
+              </div>
+              <div>
+                <label for="entryEnd">Heure de fin</label>
+                <input type="time" id="entryEnd" required>
+              </div>
+            </div>
+            <div class="full">
+              <div id="durationHint" class="chain-hint empty">Renseigne les heures de début et de fin pour voir la durée calculée.</div>
             </div>
             <div class="full">
               <label for="entryDesc">Description de la tâche</label>
@@ -611,6 +621,7 @@
             <thead>
               <tr>
                 <th>Date</th>
+                <th>Horaire</th>
                 <th>Client</th>
                 <th>Projet</th>
                 <th>Sous-projet</th>
@@ -936,6 +947,30 @@
     if(parts.length!==3) return d;
     return parts[2]+"/"+parts[1]+"/"+parts[0];
   }
+  function timeToMinutes(t){
+    if(!t) return null;
+    var parts = t.split(":");
+    if(parts.length < 2) return null;
+    var h = parseInt(parts[0],10), m = parseInt(parts[1],10);
+    if(isNaN(h) || isNaN(m)) return null;
+    return h*60+m;
+  }
+  function minutesToTime(mins){
+    mins = ((mins % 1440) + 1440) % 1440;
+    var h = Math.floor(mins/60), m = mins % 60;
+    return (h<10?"0":"")+h+":"+(m<10?"0":"")+m;
+  }
+  function computeDurationHours(start, end){
+    var sm = timeToMinutes(start), em = timeToMinutes(end);
+    if(sm === null || em === null) return null;
+    var diff = em - sm;
+    if(diff <= 0) return null;
+    return Math.round((diff/60)*100)/100;
+  }
+  function fmtRange(e){
+    if(e.startTime && e.endTime) return e.startTime+"–"+e.endTime;
+    return "—";
+  }
 
   var openClients = {};
   var openProjects = {};
@@ -1216,6 +1251,25 @@
     document.getElementById("entryDate").value = new Date().toISOString().slice(0,10);
   });
 
+  function updateDurationHint(){
+    var hint = document.getElementById("durationHint");
+    var start = document.getElementById("entryStart").value;
+    var end = document.getElementById("entryEnd").value;
+    var dur = computeDurationHours(start, end);
+    if(dur !== null){
+      hint.classList.remove("empty");
+      hint.innerHTML = "Durée calculée : <span class=\"duration-badge\">"+fmtHours(dur)+"</span>";
+    } else if(start && end){
+      hint.classList.add("empty");
+      hint.textContent = "L'heure de fin doit être après l'heure de début.";
+    } else {
+      hint.classList.add("empty");
+      hint.textContent = "Renseigne les heures de début et de fin pour voir la durée calculée.";
+    }
+  }
+  document.getElementById("entryStart").addEventListener("change", updateDurationHint);
+  document.getElementById("entryEnd").addEventListener("change", updateDurationHint);
+
   document.getElementById("entryForm").addEventListener("submit", function(ev){
     ev.preventDefault();
     var id = document.getElementById("entryId").value;
@@ -1223,17 +1277,19 @@
     var projectId = document.getElementById("entryProject").value;
     var subprojectId = document.getElementById("entrySubproject").value;
     var date = document.getElementById("entryDate").value;
-    var hours = parseFloat(document.getElementById("entryHours").value);
+    var startTime = document.getElementById("entryStart").value;
+    var endTime = document.getElementById("entryEnd").value;
     var desc = document.getElementById("entryDesc").value.trim();
     if(!clientId || !projectId || !subprojectId){ alert("Choisis un client, un projet et un sous-projet (crée-les d'abord dans le panneau de gauche si besoin)."); return; }
-    if(!date || isNaN(hours) || hours <= 0 || !desc){ alert("Merci de remplir la date, les heures et la description."); return; }
+    var hours = computeDurationHours(startTime, endTime);
+    if(!date || hours === null || !desc){ alert("Merci de remplir la date, l'heure de début, l'heure de fin (fin après début) et la description."); return; }
 
     if(id){
       var entry = state.entries.find(function(e){return e.id===id;});
       entry.clientId = clientId; entry.projectId = projectId; entry.subprojectId = subprojectId;
-      entry.date = date; entry.hours = hours; entry.description = desc;
+      entry.date = date; entry.startTime = startTime; entry.endTime = endTime; entry.hours = hours; entry.description = desc;
     } else {
-      state.entries.push({id:uid(), clientId:clientId, projectId:projectId, subprojectId:subprojectId, date:date, hours:hours, description:desc});
+      state.entries.push({id:uid(), clientId:clientId, projectId:projectId, subprojectId:subprojectId, date:date, startTime:startTime, endTime:endTime, hours:hours, description:desc});
     }
     save();
     resetEntryForm();
@@ -1250,6 +1306,7 @@
     document.getElementById("entrySubmitBtn").textContent = "Ajouter l'entrée";
     document.getElementById("entryCancelBtn").classList.add("hidden");
     refreshEntryClientSelect();
+    updateDurationHint();
   }
   document.getElementById("entryCancelBtn").addEventListener("click", resetEntryForm);
 
@@ -1269,7 +1326,13 @@
     document.getElementById("entrySubproject").value = e.subprojectId;
     updateChainHint();
     document.getElementById("entryDate").value = e.date;
-    document.getElementById("entryHours").value = e.hours;
+    // Older entries created before start/end times existed only have a total.
+    // Synthesize a start/end pair from the stored hours so the form is always fully editable.
+    var start = e.startTime || "09:00";
+    var end = e.endTime || minutesToTime(timeToMinutes(start) + Math.round(e.hours*60));
+    document.getElementById("entryStart").value = start;
+    document.getElementById("entryEnd").value = end;
+    updateDurationHint();
     document.getElementById("entryDesc").value = e.description;
     document.getElementById("entryId").value = e.id;
     document.getElementById("entrySubmitBtn").textContent = "Enregistrer les modifications";
@@ -1290,10 +1353,10 @@
       wrap.innerHTML = '<div class="empty-hint">Aucune entrée pour l\'instant — la première apparaîtra ici juste après l\'enregistrement.</div>';
       return;
     }
-    var html = '<table><thead><tr><th>Date</th><th>Client</th><th>Projet › Sous-projet</th><th>Description</th><th>Heures</th></tr></thead><tbody>';
+    var html = '<table><thead><tr><th>Date</th><th>Horaire</th><th>Client</th><th>Projet › Sous-projet</th><th>Description</th><th>Heures</th></tr></thead><tbody>';
     rows.forEach(function(e){
       var c = clientById(e.clientId), p = projectById(e.projectId), s = subprojectById(e.subprojectId);
-      html += '<tr><td>'+fmtDate(e.date)+'</td><td>'+(c?escapeHtml(c.name):"—")+'</td><td>'+(p?escapeHtml(p.name):"—")+' › '+(s?escapeHtml(s.name):"—")+'</td><td>'+escapeHtml(e.description)+'</td><td>'+fmtHours(e.hours)+'</td></tr>';
+      html += '<tr><td>'+fmtDate(e.date)+'</td><td>'+fmtRange(e)+'</td><td>'+(c?escapeHtml(c.name):"—")+'</td><td>'+(p?escapeHtml(p.name):"—")+' › '+(s?escapeHtml(s.name):"—")+'</td><td>'+escapeHtml(e.description)+'</td><td>'+fmtHours(e.hours)+'</td></tr>';
     });
     html += '</tbody></table>';
     wrap.innerHTML = html;
@@ -1361,7 +1424,7 @@
     tbody.innerHTML = "";
     var total = 0;
     if(rows.length === 0){
-      tbody.innerHTML = '<tr><td colspan="7" class="empty-hint">Aucune entrée pour ces filtres.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" class="empty-hint">Aucune entrée pour ces filtres.</td></tr>';
     }
     rows.forEach(function(e){
       total += e.hours;
@@ -1371,6 +1434,7 @@
       var tr = document.createElement("tr");
       tr.innerHTML =
         '<td>'+fmtDate(e.date)+'</td>' +
+        '<td>'+fmtRange(e)+'</td>' +
         '<td>'+(c?escapeHtml(c.name):"—")+'</td>' +
         '<td><span class="badge">'+(p?escapeHtml(p.name):"—")+'</span></td>' +
         '<td><span class="badge badge-sub">'+(s?escapeHtml(s.name):"—")+'</span></td>' +
@@ -1453,10 +1517,10 @@
       var subtotal = byProject[pid].reduce(function(s,e){return s+e.hours;}, 0);
       grandTotal += subtotal;
       var html = '<h3>'+escapeHtml(p ? p.name : "Projet")+'</h3>';
-      html += '<table><thead><tr><th>Date</th><th>Sous-projet</th><th>Description</th><th>Heures</th></tr></thead><tbody>';
+      html += '<table><thead><tr><th>Date</th><th>Horaire</th><th>Sous-projet</th><th>Description</th><th>Heures</th></tr></thead><tbody>';
       byProject[pid].forEach(function(e){
         var s = subprojectById(e.subprojectId);
-        html += '<tr><td>'+fmtDate(e.date)+'</td><td>'+(s?escapeHtml(s.name):"—")+'</td><td>'+escapeHtml(e.description)+'</td><td>'+fmtHours(e.hours)+'</td></tr>';
+        html += '<tr><td>'+fmtDate(e.date)+'</td><td>'+fmtRange(e)+'</td><td>'+(s?escapeHtml(s.name):"—")+'</td><td>'+escapeHtml(e.description)+'</td><td>'+fmtHours(e.hours)+'</td></tr>';
       });
       html += '</tbody></table>';
       html += '<div class="total-line">Sous-total : '+fmtHours(subtotal)+'</div>';
